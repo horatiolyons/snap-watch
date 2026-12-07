@@ -1,0 +1,48 @@
+name: Snap watch
+
+# The real 15-minute trigger is cron-job.org calling "workflow_dispatch" (see SETUP.md).
+# GitHub's own schedule below is only a fallback: on free accounts it often runs hours late.
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      test_alert:
+        description: "Only send a test alert to every watcher (no Eurostar check)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: snap-watch
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore last run's state
+        uses: actions/cache/restore@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: Check Snap
+        env:
+          WATCHES: ${{ secrets.WATCHES }}
+          ADMIN_TOPIC: ${{ secrets.ADMIN_TOPIC }}
+          TEST_ALERT: ${{ inputs.test_alert }}
+        run: python3 watch.py
+
+      - name: Save state for next run
+        if: always() && hashFiles('state.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: state.json
+          key: state-${{ github.run_id }}
