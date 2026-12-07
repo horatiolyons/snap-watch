@@ -1,6 +1,6 @@
 name: Snap watch
 
-# The real 15-minute trigger is cron-job.org calling "workflow_dispatch" (see SETUP.md).
+# The real 15-minute trigger is the Cloudflare Worker calling "workflow_dispatch" (see SETUP.md).
 # GitHub's own schedule below is only a fallback: on free accounts it often runs hours late.
 on:
   schedule:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       test_alert:
-        description: "Only send a test alert to every watcher (no Eurostar check)"
+        description: "Only send a test alert to the owner (no Eurostar check)"
         type: boolean
         default: false
 
@@ -35,7 +35,8 @@ jobs:
 
       - name: Check Snap
         env:
-          WATCHES: ${{ secrets.WATCHES }}
+          DATA_REPO: ${{ vars.DATA_REPO }}
+          DATA_TOKEN: ${{ secrets.DATA_TOKEN }}
           ADMIN_TOPIC: ${{ secrets.ADMIN_TOPIC }}
           TEST_ALERT: ${{ inputs.test_alert }}
         run: python3 watch.py

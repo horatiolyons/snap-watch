@@ -4,8 +4,9 @@ Reads the public Snap search page for each watched route, finds which dates have
 Snap tickets, and pushes an ntfy alert when a watched date opens, changes price
 or sells out. Read only: it never books anything.
 
-Config comes from the WATCHES environment variable (a GitHub secret), so dates and
-alert channels stay private even though the repo is public. See watches.example.json.
+Watches are added through the web page (worker/worker.js), which stores them in
+watches.json in a private data repo. This script reads that file each run, so dates
+and alert channels stay private even though this repo is public.
 
 State (what was seen last run) lives in state.json, carried between runs by the
 GitHub Actions cache.
@@ -140,17 +141,39 @@ def load_json(path, default):
         return default
 
 
+def load_watches():
+    """Watches come from watches.json in the private data repo, written by the Worker.
+    WATCHES (a JSON list) is still accepted for local testing."""
+    if os.environ.get("WATCHES"):
+        return json.loads(os.environ["WATCHES"])
+    repo, token = os.environ["DATA_REPO"], os.environ["DATA_TOKEN"]
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{repo}/contents/watches.json",
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github.raw+json",
+                 "User-Agent": "snap-watch"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.load(resp).get("watches", [])
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return []  # nobody has signed up yet
+        raise
+
+
 def main():
-    watches = json.loads(os.environ["WATCHES"])
-    admin = os.environ.get("ADMIN_TOPIC") or watches[0].get("ntfy")
+    watches = load_watches()
+    if not watches:
+        print("No watches yet.")
+        return 0
+    admin = os.environ.get("ADMIN_TOPIC")  # the owner's channel for health alerts; never a user's
     state = load_json(STATE_FILE, {"seen": {}, "fails": 0})
     tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
     today = datetime.now(timezone.utc).date().isoformat()
 
     if os.environ.get("TEST_ALERT") == "true":
-        for w in watches:
-            notify(w.get("ntfy"), f"snap-watch test for {w['name']}", "Alerts reach this phone. Nothing to do.")
-        print("Test alerts sent.")
+        notify(admin, "snap-watch test", f"Alerts reach the owner's phone. {len(watches)} watch(es) on file.")
+        print("Test alert sent to the admin topic.")
         return 0
 
     # One page load per route and party size gives every open date on that route.
@@ -171,7 +194,7 @@ def main():
                 for date in leg["dates"]:
                     if date < today:
                         continue
-                    sid = f"{w['name']}|{o}|{d}|{adults}|{date}"
+                    sid = f"{w.get('id', w['name'])}|{o}|{d}|{adults}|{date}"
                     was = state["seen"].get(sid)
                     if date not in calendars[(o, d, adults)]:
                         if was:

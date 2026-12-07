@@ -1,13 +1,19 @@
 # snap-watch
 
-Sends a phone alert when Eurostar Snap tickets open for the dates you care about.
+Get a phone alert when Eurostar Snap tickets open for your dates.
 
-- Checks every 15 minutes, for free, on GitHub Actions. Your computer can be off.
-- One page load per route per check. It reads the data block the public Snap search page already contains.
-- Alerts go through [ntfy](https://ntfy.sh), a free push app with no account needed.
-- Each alert gives the slot, the exact train and departure time (Snap hides these until 48 hours before), the total price and seats left. Tap it to open the Snap booking page.
-- Read only. It never books anything. If Eurostar starts blocking it, it tells you and stops. It does not try to get round the block.
+- **One web page.** Add a watch with a route, dates and number of adults. You get your own alert channel and a private link to edit or delete the watch. No GitHub account needed.
+- **Every 15 minutes, free.** A Cloudflare Worker starts a check on GitHub Actions. Nobody's computer has to be on.
+- **Light on Eurostar.** Each route takes one page load per check, however many people are watching it. Each open watched date takes one more. The checker reads the data block the public Snap search page already contains.
+- **Useful alerts** through [ntfy](https://ntfy.sh), a free push app with no account needed. Each alert gives the slot, the exact train and departure time (Snap hides these until 48 hours before), the total price and seats left. Tap it to open the Snap booking page.
+- **Read only.** It never books. If Eurostar starts blocking it, the owner is told and the checker stops. It doesn't try to get round the block.
 
-Dates and alert channels are stored in a GitHub secret called `WATCHES`, so nothing personal is in this public repo. The format is in `watches.example.json`.
+## What's where
 
-Setup, and how to add a friend, are in [SETUP.md](SETUP.md).
+| Part | Where | File |
+|---|---|---|
+| Web page and API | Cloudflare Worker | `worker/worker.js` |
+| Watches | Private repo `snap-watch-data` | `watches.json` |
+| Checker | This repo, GitHub Actions | `watch.py`, `.github/workflows/watch.yml` |
+
+Setup is in [SETUP.md](SETUP.md).

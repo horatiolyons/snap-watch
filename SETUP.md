@@ -1,68 +1,84 @@
 # Setting up snap-watch
 
-About 20 minutes the first time.
+About 30 minutes, once. After that, everyone uses the web page and nobody touches GitHub.
 
-## 1. Get alerts on your phone
+## How it fits together
 
-1. Install **ntfy** from the App Store or Google Play.
-2. Tap **+** and subscribe to your topic name. It's the `ntfy` value in your watch, for example `snap-horatio-5a22820950fe`.
-3. Treat the topic name like a password. Anyone who knows it can read your alerts.
+```
+Web page  ──>  Cloudflare Worker  ──>  snap-watch-data (private repo, watches.json)
+                    │                              │
+                    │ every 15 min: "run now"      │ read each run
+                    v                              v
+              snap-watch (this public repo: checks Snap, sends ntfy alerts)
+```
 
-## 2. Check alerts arrive
+- **The page and the Worker** are on Cloudflare (free). The Worker holds the GitHub key, so the page never sees it.
+- **The watches** live in a private repo, so nobody's dates are public.
+- **The checker** lives in this public repo, because public repos get free unlimited GitHub Actions time.
 
-1. In the repo, open **Actions**, then **Snap watch**, then **Run workflow**.
-2. Tick **Only send a test alert** and run it.
-3. A test alert should reach your phone within a minute.
+## 1. Create the private data repo
 
-## 3. Make it run every 15 minutes
+[github.com/new](https://github.com/new). Name it `snap-watch-data`, set it to **Private**, and leave everything else off. Leave it empty. The Worker creates `watches.json` the first time someone signs up.
 
-GitHub's own timer runs hours late on free accounts, so a free service called cron-job.org starts each run instead. It needs a GitHub token that can only start this one workflow.
+## 2. Create two GitHub tokens
 
-**Create the token (you do this yourself; don't paste it into Claude):**
+Go to GitHub, then **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**, **Generate new token**. Create both tokens yourself. Don't paste them into a chat.
 
-1. GitHub: **Settings**, **Developer settings**, **Personal access tokens**, **Fine-grained tokens**, **Generate new token**.
-2. Name: `snap-watch trigger`. Expiration: 90 days.
-3. Repository access: **Only select repositories**, then pick `snap-watch`.
-4. Permissions: **Actions: Read and write**. Leave everything else as No access.
-5. Generate it and copy it.
+There are two because each job gets only the access it needs.
 
-**Create the cron job:**
+**Token A: `snap-watch worker`** (goes into Cloudflare)
+- Repository access: **Only select repositories**, then `snap-watch-data` and `snap-watch`.
+- Permissions:
+  - **Contents: Read and write**
+  - **Actions: Read and write**
+- Expiry: 1 year. Set a reminder to renew it.
 
-1. Sign up at [cron-job.org](https://cron-job.org) (free).
-2. **Create cronjob**.
-   - URL: `https://api.github.com/repos/horatiolyons/snap-watch/actions/workflows/watch.yml/dispatches`
-   - Schedule: every 15 minutes.
-3. Open the **Advanced** tab.
-   - Request method: **POST**
-   - Headers:
-     - `Authorization`: `Bearer ` followed by your token
-     - `Accept`: `application/vnd.github+json`
-   - Request body: `{"ref":"main"}`
-4. Save. Use **Test run**. It should answer **204**.
-   - 404 means the URL is wrong or the token isn't limited to this repo.
-   - 401 means the Authorization header is malformed.
+**Token B: `snap-watch reader`** (goes into GitHub)
+- Repository access: only `snap-watch-data`.
+- Permissions: **Contents: Read-only**.
 
-After that, **Actions** should show a new run roughly every 15 minutes.
+## 3. Give the checker its settings
 
-## 4. Change dates or add a friend
+Go to this repo, then **Settings**, **Secrets and variables**, **Actions**.
 
-The watches live in the repo secret `WATCHES` (**Settings**, **Secrets and variables**, **Actions**). It's a JSON list. Copy the shape from `watches.example.json`.
+- **Secrets** tab, **New repository secret**:
+  - `DATA_TOKEN`: Token B
+  - `ADMIN_TOPIC`: your own ntfy channel for health alerts, for example `snap-horatio-5a22820950fe`
+- **Variables** tab, **New repository variable**:
+  - `DATA_REPO`: `horatiolyons/snap-watch-data`
 
-For each friend:
+## 4. Put the Worker on Cloudflare
 
-1. Pick a random topic name for them, for example `snap-sam-` plus a few random letters and numbers.
-2. Add an entry with their name, topic, routes, number of adults and dates. Stations: london, paris, brussels, lille, amsterdam, rotterdam, cologne.
-3. Send them the topic name and step 1 above.
+1. Sign up at [dash.cloudflare.com](https://dash.cloudflare.com). It's free.
+2. Go to **Workers & Pages**, **Create**, **Create Worker**. Name it `snap-watch`, then click **Deploy**.
+3. Click **Edit code**. Delete everything in it and paste the whole of [`worker/worker.js`](worker/worker.js). Click **Deploy**.
+4. Go to **Settings**, **Variables and Secrets**, and add:
+   - `GITHUB_TOKEN`: type **Secret**, value Token A
+   - `DATA_REPO`: type **Text**, value `horatiolyons/snap-watch-data`
+   - `WATCHER_REPO`: type **Text**, value `horatiolyons/snap-watch`
+   - `MAX_WATCHES` (optional): **Text**, default `50`
+5. Go to **Settings**, **Trigger Events**, **Add**, **Cron Triggers**. Set it to every 15 minutes: `*/15 * * * *`.
 
-Keep the total small. Each route costs one page load per check, and each open watched date costs one more. A handful of friends is fine.
+Your page is now live at the address Cloudflare shows, something like `snap-watch.<you>.workers.dev`.
 
-## What the alerts mean
+## 5. Test it
 
-- **OPEN**: a watched date has Snap tickets. Book fast, because batches can sell out in minutes.
-- **Price change**: still open, new price.
+1. Open the page and add a watch. Pick a route with Snap tickets right now, so you see a real alert. London to Amsterdam often has some.
+2. Follow the page's instructions to subscribe in ntfy. A welcome message should be waiting.
+3. In this repo, go to **Actions**, **Snap watch**, **Run workflow**. Leave the test box unticked. Within a minute or two you should get an **OPEN** alert for that date.
+4. Delete the test watch from its edit link and add your real one.
+
+## Sharing it
+
+Send friends the page address. Each person gets their own alert channel and a private edit link. Nobody sees anyone else's watch.
+
+## Alerts
+
+- **OPEN**: a watched date has Snap tickets. Tap the alert to book. Batches can sell out in minutes.
+- **Price change**: still open, at a new price.
 - **Gone**: sold out or withdrawn.
-- **snap-watch is being blocked**: Eurostar stopped serving the page four checks in a row. The watcher stays as it is and does not try to get round the block.
+- **snap-watch is being blocked** (sent only to `ADMIN_TOPIC`): Eurostar stopped serving the page four checks in a row. The watcher deliberately doesn't try to get round this.
 
 ## Pausing it
 
-Pause the cron job on cron-job.org. Also disable the workflow under **Actions**, **Snap watch**, **...**, **Disable workflow**.
+In Cloudflare, delete the Cron Trigger. In GitHub, go to **Actions**, **Snap watch**, **...**, **Disable workflow**.
