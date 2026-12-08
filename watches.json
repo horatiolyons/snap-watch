@@ -1,0 +1,26 @@
+{
+  "watches": [
+    {
+      "id": "b6c18800",
+      "keyHash": "bc221f2dba85d611b20518ef46745c0735ed8144f8e79019dbbf136a6841c51b",
+      "name": "Horatio",
+      "legs": [
+        {
+          "type": "trip",
+          "from": "london",
+          "to": "paris",
+          "adults": 1,
+          "start": "2026-12-19",
+          "end": "2026-12-29",
+          "minNights": 2,
+          "maxNights": 10,
+          "outSlot": "any",
+          "backSlot": "any",
+          "maxPrice": null,
+          "urgent": true
+        }
+      ],
+      "created": "2026-12-08T00:46:19.304Z"
+    }
+  ]
+}
