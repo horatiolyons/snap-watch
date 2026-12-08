@@ -63,13 +63,18 @@ Send friends the page address. Each person gets their own alert channel and a pr
 ## Alerts
 
 - **OPEN**: a watched date has Snap tickets. Tap to book. Batches can sell out in minutes.
-- **Price change**: still open, new price.
-- **Gone**: sold out or withdrawn.
+- **TRIP OPEN**: a flexible trip has a matching outbound and return. It lists up to three, cheapest first. Book both legs.
+- **Cheaper**: still open, and the price has dropped.
+- **Gone** / **Trip gone**: sold out, withdrawn, or now over your price limit.
 - **snap-watch is being blocked** (only to `ADMIN_TOPIC`): Eurostar stopped serving the page four checks in a row. The watcher deliberately doesn't try to get round this.
 
 ## Making the repo private later
 
 It still works. GitHub Actions then counts against your plan's monthly allowance, at about 2,900 runs a month. To keep the cost down, switch the workflow to GitHub's cheapest runner, `ubuntu-slim`.
+
+## Updating the Worker
+
+When `worker/worker.js` changes, open the Worker in Cloudflare, click **Edit code**, paste the new file over the old one, and click **Deploy**. Changes to the checker (`watch.py`) need nothing: the next run picks them up.
 
 ## Pausing it
 

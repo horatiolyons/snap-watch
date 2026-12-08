@@ -17,13 +17,13 @@
 //   MAX_WATCHES   optional, default 50. Keeps the load on Eurostar small.
 
 const STATIONS = {
-  london: "London St Pancras",
-  paris: "Paris Gare du Nord",
-  brussels: "Brussels Midi",
-  lille: "Lille Europe",
-  amsterdam: "Amsterdam Centraal",
-  rotterdam: "Rotterdam Centraal",
-  cologne: "Cologne Hbf",
+  london: "London",
+  paris: "Paris",
+  brussels: "Brussels",
+  lille: "Lille",
+  amsterdam: "Amsterdam",
+  rotterdam: "Rotterdam",
+  cologne: "Cologne",
 };
 const MAX_LEGS = 4;
 const MAX_DATES_PER_LEG = 14;
@@ -138,12 +138,19 @@ function dataRepo(env) {
 
 function validate(input) {
   const name = String(input.name || "").trim().slice(0, 40);
-  if (!name) throw new UserError("Add your name.");
+  if (!name) throw new UserError("Add your first name.");
   const legs = Array.isArray(input.legs) ? input.legs : [];
   if (!legs.length) throw new UserError("Add at least one journey.");
   if (legs.length > MAX_LEGS) throw new UserError(`Up to ${MAX_LEGS} journeys per watch.`);
   const today = isoDay(new Date());
   const last = isoDay(new Date(Date.now() + MAX_DAYS_AHEAD * 864e5));
+  const slot = (v) => (["am", "pm"].includes(v) ? v : "any");
+  const price = (v, n) => {
+    if (v === "" || v === null || v === undefined) return null;
+    const x = Number(v);
+    if (!(x > 0 && x < 5000)) throw new UserError(`Journey ${n}: the price limit should be a number of pounds.`);
+    return Math.round(x);
+  };
   return {
     name,
     legs: legs.map((leg, i) => {
@@ -154,12 +161,26 @@ function validate(input) {
       if (from === to) throw new UserError(`Journey ${n}: the two stations are the same.`);
       const adults = parseInt(leg.adults, 10);
       if (!(adults >= 1 && adults <= 4)) throw new UserError(`Journey ${n}: 1 to 4 adults.`);
+      const urgent = leg.urgent !== false && leg.urgent !== "false";
+      const maxPrice = price(leg.maxPrice, n);
+
+      if (leg.type === "trip") {
+        const start = String(leg.start || ""), end = String(leg.end || "");
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end)) throw new UserError(`Journey ${n}: add the window's first and last day.`);
+        if (end <= start) throw new UserError(`Journey ${n}: the window has to end after it starts.`);
+        if (end < today) throw new UserError(`Journey ${n}: the window is in the past.`);
+        if (end > last) throw new UserError(`Journey ${n}: the window must end within ${MAX_DAYS_AHEAD} days.`);
+        const minNights = parseInt(leg.minNights, 10), maxNights = parseInt(leg.maxNights, 10);
+        if (!(minNights >= 1 && maxNights >= minNights && maxNights <= 14)) throw new UserError(`Journey ${n}: nights should be between 1 and 14, shortest first.`);
+        return { type: "trip", from, to, adults, start, end, minNights, maxNights, outSlot: slot(leg.outSlot), backSlot: slot(leg.backSlot), maxPrice, urgent };
+      }
+
       const dates = [...new Set((leg.dates || []).map(String))].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
       if (!dates.length) throw new UserError(`Journey ${n}: add at least one date.`);
-      if (dates.length > MAX_DATES_PER_LEG) throw new UserError(`Journey ${n}: up to ${MAX_DATES_PER_LEG} dates.`);
+      if (dates.length > MAX_DATES_PER_LEG) throw new UserError(`Journey ${n}: up to ${MAX_DATES_PER_LEG} dates. For a wider spread, use a flexible trip.`);
       if (dates[0] < today) throw new UserError(`Journey ${n}: dates can't be in the past.`);
       if (dates[dates.length - 1] > last) throw new UserError(`Journey ${n}: dates must be within ${MAX_DAYS_AHEAD} days.`);
-      return { from, to, adults, dates };
+      return { type: "dates", from, to, adults, dates, slot: slot(leg.slot), maxPrice, urgent };
     }),
   };
 }
@@ -221,9 +242,10 @@ async function runScheduled(env) {
   if (now.getUTCHours() === 3 && now.getUTCMinutes() < 15) {
     const today = isoDay(now);
     const { data } = await load(env);
-    if (data.watches.some((w) => w.legs.every((l) => l.dates.every((d) => d < today)))) {
+    const expired = (w) => w.legs.every((l) => (l.type === "trip" ? l.end < today : l.dates.every((d) => d < today)));
+    if (data.watches.some(expired)) {
       await mutate(env, (d) => {
-        d.watches = d.watches.filter((w) => !w.legs.every((l) => l.dates.every((x) => x < today)));
+        d.watches = d.watches.filter((w) => !expired(w));
       }, "Remove expired watches");
     }
   }
@@ -292,7 +314,12 @@ const PAGE = `<!DOCTYPE html>
   .card h2 { font-size:18px; margin:0 0 8px; }
   code { background:#f0f0f2; padding:2px 6px; border-radius:6px; font-size:14px; word-break:break-all; }
   ol { padding-left:20px; margin:8px 0 0; }
-  .hidden { display:none; }
+  .seg { display:flex; gap:0; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .seg button { flex:1; background:#fff; color:var(--muted); border-radius:0; padding:9px 10px; }
+  .seg button.on { background:var(--accent); color:#fff; }
+  .check { display:flex; gap:8px; align-items:center; font-weight:400; font-size:14px; margin:4px 0 0; }
+  .check input { width:auto; }
+  .hidden { display:none !important; }
 </style>
 </head>
 <body>
@@ -309,7 +336,7 @@ const PAGE = `<!DOCTYPE html>
     </div>
     <div id="legs"></div>
     <button type="button" class="ghost" id="addLeg">+ Add another journey</button>
-    <p class="note">Pick every date you'd be happy to travel. Each date gets its own alert.</p>
+    <p class="note">Use specific dates when you know roughly when. Use a flexible trip to catch any good outbound and return within a window.</p>
     <button type="submit" class="primary" id="submit">Start watching</button>
     <button type="button" class="danger hidden" id="delete">Delete this watch</button>
   </form>
@@ -328,19 +355,59 @@ function stationOptions(sel) {
 }
 function today(offset) { const d = new Date(Date.now() + (offset || 0) * 864e5); return d.toISOString().slice(0, 10); }
 
+const SLOT_OPTS = [["any", "Any time"], ["am", "Morning"], ["pm", "Afternoon"]];
+function opts(list, sel) { return list.map(([v, t]) => '<option value="' + v + '"' + (v == sel ? " selected" : "") + ">" + t + "</option>").join(""); }
+function dateInput(cls, val) { return '<input type="date" class="' + cls + '" value="' + (val || "") + '" min="' + today() + '" max="' + today(90) + '">'; }
+
 function addLeg(leg) {
-  leg = leg || { from: "london", to: "paris", adults: 1, dates: [] };
-  const first = leg.dates[0] || "", last = leg.dates[leg.dates.length - 1] || "";
+  leg = leg || { type: "dates", from: "london", to: "paris", adults: 1, dates: [], urgent: true };
+  const isTrip = leg.type === "trip";
+  const first = (leg.dates || [])[0] || "", last = (leg.dates || []).slice(-1)[0] || "";
   const el = document.createElement("div");
   el.className = "leg";
   el.innerHTML =
     '<div class="leg-head"><span>Journey</span><button type="button" class="danger rm">Remove</button></div>' +
+    '<div class="seg field"><button type="button" data-k="dates">Specific dates</button><button type="button" data-k="trip">Flexible trip</button></div>' +
     '<div class="row3 field"><div><label>From</label><select class="from">' + stationOptions(leg.from) + '</select></div>' +
     '<div><label>To</label><select class="to">' + stationOptions(leg.to) + '</select></div>' +
     '<div><label>Adults</label><select class="adults">' + [1,2,3,4].map(n => '<option' + (n == leg.adults ? " selected" : "") + ">" + n + "</option>").join("") + '</select></div></div>' +
-    '<div class="row"><div><label>Earliest date</label><input type="date" class="first" value="' + first + '" min="' + today() + '" max="' + today(90) + '"></div>' +
-    '<div><label>Latest date</label><input type="date" class="last" value="' + last + '" min="' + today() + '" max="' + today(90) + '"></div></div>';
+
+    '<div class="k-dates">' +
+      '<div class="row field"><div><label>Earliest date</label>' + dateInput("first", first) + '</div>' +
+      '<div><label>Latest date</label>' + dateInput("last", last) + '</div></div>' +
+      '<div class="row field"><div><label>Time of day</label><select class="slot">' + opts(SLOT_OPTS, leg.slot || "any") + '</select></div>' +
+      '<div><label>Max total price (£)</label><input type="number" min="1" inputmode="numeric" class="maxPrice" placeholder="Any" value="' + (leg.maxPrice || "") + '"></div></div>' +
+      '<p class="note">Every date in the range is watched separately. Snap times: London trains split at 13:00, others at 14:00.</p>' +
+    '</div>' +
+
+    '<div class="k-trip">' +
+      '<p class="note">Alerts when an outbound and a matching return are both on sale. The return is ' + '<span class="back-route"></span>.</p>' +
+      '<div class="row field"><div><label>Window opens</label>' + dateInput("start", leg.start) + '</div>' +
+      '<div><label>Window closes</label>' + dateInput("end", leg.end) + '</div></div>' +
+      '<div class="row field"><div><label>Fewest nights</label><input type="number" min="1" max="14" class="minNights" value="' + (leg.minNights || 2) + '"></div>' +
+      '<div><label>Most nights</label><input type="number" min="1" max="14" class="maxNights" value="' + (leg.maxNights || 5) + '"></div></div>' +
+      '<div class="row field"><div><label>Outbound time</label><select class="outSlot">' + opts(SLOT_OPTS, leg.outSlot || "any") + '</select></div>' +
+      '<div><label>Return time</label><select class="backSlot">' + opts(SLOT_OPTS, leg.backSlot || "any") + '</select></div></div>' +
+      '<div class="field"><label>Max total for the whole trip (£)</label><input type="number" min="1" inputmode="numeric" class="maxPriceTrip" placeholder="Any" value="' + (leg.maxPrice || "") + '"></div>' +
+    '</div>' +
+
+    '<label class="check"><input type="checkbox" class="urgent"' + (leg.urgent === false ? "" : " checked") + '> Urgent alerts (break through silent mode)</label>';
+
+  const setKind = (k) => {
+    el.dataset.kind = k;
+    el.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("on", b.dataset.k === k));
+    el.querySelector(".k-dates").classList.toggle("hidden", k !== "dates");
+    el.querySelector(".k-trip").classList.toggle("hidden", k !== "trip");
+  };
+  const setBack = () => {
+    el.querySelector(".back-route").textContent = STATIONS[el.querySelector(".to").value] + " to " + STATIONS[el.querySelector(".from").value];
+  };
+  el.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => setKind(b.dataset.k)));
+  el.querySelector(".from").onchange = setBack;
+  el.querySelector(".to").onchange = setBack;
   el.querySelector(".rm").onclick = () => { el.remove(); numberLegs(); };
+  setKind(isTrip ? "trip" : "dates");
+  setBack();
   $("legs").appendChild(el);
   numberLegs();
 }
@@ -354,10 +421,16 @@ function readForm() {
   return {
     name: $("name").value,
     legs: [...document.querySelectorAll(".leg")].map((el) => {
-      const a = el.querySelector(".first").value, b = el.querySelector(".last").value || a;
+      const q = (c) => el.querySelector("." + c).value;
+      const base = { from: q("from"), to: q("to"), adults: q("adults"), urgent: el.querySelector(".urgent").checked };
+      if (el.dataset.kind === "trip") {
+        return { ...base, type: "trip", start: q("start"), end: q("end"), minNights: q("minNights"), maxNights: q("maxNights"),
+                 outSlot: q("outSlot"), backSlot: q("backSlot"), maxPrice: q("maxPriceTrip") };
+      }
+      const a = q("first"), b = q("last") || a;
       const dates = [];
       if (a) for (let d = new Date(a + "T12:00:00Z"); d <= new Date(b + "T12:00:00Z") && dates.length < 15; d = new Date(d.getTime() + 864e5)) dates.push(d.toISOString().slice(0, 10));
-      return { from: el.querySelector(".from").value, to: el.querySelector(".to").value, adults: el.querySelector(".adults").value, dates };
+      return { ...base, type: "dates", dates, slot: q("slot"), maxPrice: q("maxPrice") };
     }),
   };
 }

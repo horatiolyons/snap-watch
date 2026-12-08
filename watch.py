@@ -162,6 +162,168 @@ def topic_for(watch):
     return "snap-" + hmac.new(secret.encode(), watch["id"].encode(), hashlib.sha256).hexdigest()[:16]
 
 
+# ---------- per-run Eurostar reads, shared by every watch ----------
+
+MAX_DETAIL_LOADS = 25  # cap on per-date page loads per run, to stay gentle
+
+
+class Reader:
+    """Loads each route calendar and each date page at most once per run."""
+
+    def __init__(self):
+        self.calendars, self.details, self.detail_loads = {}, {}, 0
+
+    def calendar(self, o, d, adults, tomorrow):
+        key = (o, d, adults)
+        if key not in self.calendars:
+            props, _ = fetch_props(o, d, adults, tomorrow)
+            self.calendars[key] = open_dates(props)
+        return self.calendars[key]
+
+    def slots(self, o, d, adults, date):
+        """Slots for one date, or None if the per-run page cap is reached."""
+        key = (o, d, adults, date)
+        if key not in self.details:
+            if self.detail_loads >= MAX_DETAIL_LOADS:
+                return None
+            self.detail_loads += 1
+            props, url = fetch_props(o, d, adults, date)
+            self.details[key] = (slots_for(props), url)
+        return self.details[key][0]
+
+    def url(self, o, d, adults, date):
+        return f"{SITE}?adult={adults}&origin={o}&destination={d}&outbound={date}"
+
+
+def slot_part(slot):
+    """'am' or 'pm', from the slot's window (London splits at 13:00, elsewhere 14:00)."""
+    return "am" if slot["window"][-5:] <= "14:00" else "pm"
+
+
+def matching(slots, want, max_price=None):
+    # A fallback slot ("any") has no time detail, so it can't be ruled out by time of day.
+    out = [s for s in slots if want in (None, "any") or s["window"] == "any" or slot_part(s) == want]
+    if max_price:
+        out = [s for s in out if isinstance(s["total"], (int, float)) and s["total"] <= max_price]
+    return sorted(out, key=lambda s: s["total"] if isinstance(s["total"], (int, float)) else 1e9)
+
+
+def fallback_slot(cal_price, adults):
+    """Used when the page cap is hit: calendar price only, no train detail."""
+    total = cal_price * adults if isinstance(cal_price, (int, float)) else None
+    return {"window": "any", "train": None, "departs": None, "arrives": None,
+            "total": total, "per_adult": cal_price, "seats": None}
+
+
+def leg_kind(leg):
+    return leg.get("type", "dates")
+
+
+def prio(leg, loud=True):
+    if not loud:
+        return "low"
+    return "urgent" if leg.get("urgent", True) else "default"
+
+
+def check_dates_leg(w, leg, n, reader, prev, new, today, tomorrow):
+    o, d, adults = code(leg["from"]), code(leg["to"]), int(leg.get("adults", 1))
+    route = f"{leg['from'].title()} to {leg['to'].title()}"
+    cal = reader.calendar(o, d, adults, tomorrow)
+    want, cap = leg.get("slot", "any"), leg.get("maxPrice")
+    for date in leg["dates"]:
+        if date < today:
+            continue
+        sid = f"{w.get('id', w['name'])}|{n}|{o}|{d}|{adults}|{date}"
+        was = prev.get(sid) or {}
+        good = []
+        if date in cal:
+            slots = reader.slots(o, d, adults, date)
+            if slots is None:
+                slots = [fallback_slot(cal[date], adults)]
+            good = matching(slots, want, cap)
+        if not good:
+            if was:
+                notify(topic_for(w), f"Gone: {route} {date}",
+                       "Nothing matching your filters is on sale for this date any more.",
+                       priority=prio(leg, False), tags="x")
+            continue
+        now = {s["window"]: s["total"] for s in good}
+        new[sid] = {k: min(v, was.get(k, v)) if isinstance(v, (int, float)) else v for k, v in now.items()}
+        url = reader.url(o, d, adults, date)
+        opened = [s for s in good if s["window"] not in was]
+        cheaper = [s for s in good if s["window"] in was and isinstance(s["total"], (int, float))
+                   and isinstance(was[s["window"]], (int, float)) and s["total"] < was[s["window"]] - 0.5]
+        party = f"{adults} adult{'s' * (adults > 1)}"
+        if opened:
+            notify(topic_for(w), f"OPEN: {route} {date} ({party})",
+                   "\n".join(describe(s) for s in opened) + "\nTap to book on Snap.",
+                   url=url, priority=prio(leg), tags="rotating_light,train")
+        elif cheaper:
+            notify(topic_for(w), f"Cheaper: {route} {date}",
+                   "\n".join(describe(s) + f" (was {money(was[s['window']])})" for s in cheaper),
+                   url=url, priority=prio(leg, False))
+
+
+def check_trip_leg(w, leg, n, reader, prev, new, today, tomorrow):
+    o, d, adults = code(leg["from"]), code(leg["to"]), int(leg.get("adults", 1))
+    trip_name = f"{leg['from'].title()} to {leg['to'].title()} and back"
+    out_cal = reader.calendar(o, d, adults, tomorrow)
+    back_cal = reader.calendar(d, o, adults, tomorrow)
+    start, end = max(leg["start"], today), leg["end"]
+    lo, hi = int(leg.get("minNights", 1)), int(leg.get("maxNights", 7))
+    cap = leg.get("maxPrice")
+
+    # Pair open dates by calendar price first, so only the best few need date-page loads.
+    pairs = []
+    for out_d, out_p in out_cal.items():
+        if not (start <= out_d <= end):
+            continue
+        od = datetime.fromisoformat(out_d)
+        for nights in range(lo, hi + 1):
+            back_d = (od + timedelta(days=nights)).date().isoformat()
+            if back_d > end or back_d not in back_cal:
+                continue
+            est = (out_p or 0) * adults + (back_cal[back_d] or 0) * adults
+            if not cap or est <= cap:
+                pairs.append((est, out_d, back_d, nights))
+    pairs.sort()
+
+    found = []
+    for est, out_d, back_d, nights in pairs[:6]:
+        out_s = reader.slots(o, d, adults, out_d)
+        back_s = reader.slots(d, o, adults, back_d)
+        out_s = matching(out_s if out_s is not None else [fallback_slot(out_cal[out_d], adults)], leg.get("outSlot", "any"))
+        back_s = matching(back_s if back_s is not None else [fallback_slot(back_cal[back_d], adults)], leg.get("backSlot", "any"))
+        if not out_s or not back_s:
+            continue
+        total = (out_s[0]["total"] or 0) + (back_s[0]["total"] or 0)
+        if cap and total > cap:
+            continue
+        found.append((total, out_d, back_d, nights, out_s[0], back_s[0]))
+    found.sort(key=lambda x: x[0])
+
+    sid = f"{w.get('id', w['name'])}|{n}|trip"
+    was = set(prev.get(sid) or [])
+    keys = {f"{f[1]}>{f[2]}" for f in found}
+    if keys:
+        new[sid] = sorted(keys | was & keys)
+    fresh = [f for f in found if f"{f[1]}>{f[2]}" not in was]
+    party = f"{adults} adult{'s' * (adults > 1)}"
+    if fresh:
+        lines = []
+        for total, out_d, back_d, nights, so, sb in fresh[:3]:
+            lines.append(f"{out_d} to {back_d} ({nights} night{'s' * (nights > 1)}): {money(total)} total")
+            lines.append(f"  Out: {describe(so)}")
+            lines.append(f"  Back: {describe(sb)}")
+        more = f"\n+{len(fresh) - 3} more combinations" if len(fresh) > 3 else ""
+        notify(topic_for(w), f"TRIP OPEN: {trip_name} ({party})",
+               "\n".join(lines) + more + "\nBook both legs on Snap. Tap for the outbound.",
+               url=reader.url(o, d, adults, fresh[0][1]), priority=prio(leg), tags="rotating_light,train")
+    elif was and not keys:
+        notify(topic_for(w), f"Trip gone: {trip_name}",
+               "No matching outbound and return pair is on sale any more.", priority=prio(leg, False), tags="x")
+
+
 def main():
     watches = load_watches()
     if not watches:
@@ -177,44 +339,14 @@ def main():
         print("Test alert sent to the admin topic.")
         return 0
 
-    # One page load per route and party size gives every open date on that route.
-    calendars, new_seen, summary = {}, {}, []
+    reader, new = Reader(), {}
     try:
         for w in watches:
-            for leg in w["legs"]:
-                key = (code(leg["from"]), code(leg["to"]), int(leg.get("adults", 1)))
-                if key not in calendars:
-                    props, _ = fetch_props(*key, tomorrow)
-                    calendars[key] = open_dates(props)
-                    summary.append(f"{leg['from']}->{leg['to']} x{key[2]}: {sorted(calendars[key]) or 'nothing'}")
-
-        for w in watches:
-            for leg in w["legs"]:
-                o, d, adults = code(leg["from"]), code(leg["to"]), int(leg.get("adults", 1))
-                route = f"{leg['from'].title()} to {leg['to'].title()}"
-                for date in leg["dates"]:
-                    if date < today:
-                        continue
-                    sid = f"{w.get('id', w['name'])}|{o}|{d}|{adults}|{date}"
-                    was = state["seen"].get(sid)
-                    if date not in calendars[(o, d, adults)]:
-                        if was:
-                            notify(topic_for(w), f"Gone: {route} {date}",
-                                   f"Snap tickets for {date} are no longer on sale.", tags="x")
-                        continue
-                    props, url = fetch_props(o, d, adults, date)
-                    slots = slots_for(props)
-                    now = {s["window"]: s["total"] for s in slots}
-                    new_seen[sid] = now
-                    opened = [s for s in slots if s["window"] not in (was or {})]
-                    repriced = [s for s in slots if was and s["window"] in was and was[s["window"]] != s["total"]]
-                    if opened:
-                        notify(topic_for(w), f"OPEN: {route} {date} ({adults} adult{'s' * (adults > 1)})",
-                               "\n".join(describe(s) for s in opened) + "\nTap to book on Snap.",
-                               url=url, priority="urgent", tags="rotating_light,train")
-                    elif repriced:
-                        notify(topic_for(w), f"Price change: {route} {date}",
-                               "\n".join(describe(s) for s in repriced), url=url)
+            for n, leg in enumerate(w["legs"]):
+                if leg_kind(leg) == "trip":
+                    check_trip_leg(w, leg, n, reader, state["seen"], new, today, tomorrow)
+                else:
+                    check_dates_leg(w, leg, n, reader, state["seen"], new, today, tomorrow)
     except Blocked as e:
         state["fails"] = state.get("fails", 0) + 1
         print(f"::error::{e}")
@@ -229,8 +361,10 @@ def main():
     if state.get("fails", 0) >= FAIL_ALERT_AFTER:
         notify(admin, "snap-watch is working again", "Eurostar pages are loading normally.")
     with open(STATE_FILE, "w") as f:
-        json.dump({"seen": new_seen, "fails": 0}, f)
-    print("\n".join(summary))
+        json.dump({"seen": new, "fails": 0}, f)
+    for (o, d, a), cal in reader.calendars.items():
+        print(f"{o}->{d} x{a}: {len(cal)} open date(s)")
+    print(f"Date pages loaded: {reader.detail_loads}")
     return 0
 
 
