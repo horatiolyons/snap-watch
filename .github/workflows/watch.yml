@@ -33,6 +33,21 @@ jobs:
           key: state-${{ github.run_id }}
           restore-keys: state-
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache the browser
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-1
+
+      - name: Install the browser
+        run: |
+          pip install --quiet playwright==1.49.1
+          python3 -m playwright install --with-deps --only-shell chromium
+
       - name: Check Snap
         env:
           TOPIC_SECRET: ${{ secrets.TOPIC_SECRET }}

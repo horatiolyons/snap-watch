@@ -27,9 +27,6 @@ SITE = "https://snap.eurostar.com/uk-en/search"
 STATE_FILE = "state.json"
 PAUSE_SECONDS = 3  # gap between page loads, to stay gentle on Eurostar
 FAIL_ALERT_AFTER = 4  # consecutive failed runs before the admin is told
-USER_AGENT = os.environ.get(
-    "SNAP_UA", "snap-watch/1.0 (personal ticket alert; github.com/horatiolyons/snap-watch)"
-)
 
 STATIONS = {
     "london": "7015400",
@@ -55,29 +52,54 @@ def code(name):
     raise ValueError(f"Unknown station '{name}'. Use one of: {', '.join(STATIONS)}")
 
 
+class Browser:
+    """One headless Chromium for the whole run. It is left as it is: it reports
+    itself as headless and nothing hides that it is automated. If Eurostar does
+    not serve the Snap page to it, the run stops and says so."""
+
+    page = None
+
+    @classmethod
+    def start(cls):
+        from playwright.sync_api import sync_playwright
+        cls._pw = sync_playwright().start()
+        cls._browser = cls._pw.chromium.launch(headless=True)
+        cls.page = cls._browser.new_page(locale="en-GB")
+
+    @classmethod
+    def stop(cls):
+        if cls.page:
+            cls._browser.close()
+            cls._pw.stop()
+            cls.page = None
+
+
 def fetch_props(origin, destination, adults, date):
     url = f"{SITE}?adult={adults}&origin={origin}&destination={destination}&outbound={date}"
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "en-GB"})
-    last = None
-    for attempt in range(3):
+    if Browser.page is None:
+        Browser.start()
+    page, last = Browser.page, None
+    for attempt in range(2):
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                html = resp.read().decode("utf-8", "replace")
-            break
-        except urllib.error.HTTPError as e:
+            resp = page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            if resp is not None and resp.status in (403, 405, 429):
+                raise Blocked(f"HTTP {resp.status} from Eurostar")
+            # Give the page time to load normally (including any check it runs itself).
+            page.wait_for_selector("script#__NEXT_DATA__", state="attached", timeout=25000)
+            raw = page.eval_on_selector("script#__NEXT_DATA__", "el => el.textContent")
+            time.sleep(PAUSE_SECONDS)
+            return json.loads(raw)["props"]["pageProps"], url
+        except Blocked:
+            raise
+        except Exception as e:  # timeout, network error
             last = e
-            if e.code in (403, 405, 429):
-                raise Blocked(f"HTTP {e.code} from Eurostar") from e
-        except (urllib.error.URLError, TimeoutError) as e:
-            last = e
-        time.sleep(5 * (attempt + 1))
-    else:
-        raise RuntimeError(f"Could not load {url}: {last}")
-    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
-    if not m:
-        raise Blocked("Page had no Snap data (likely a bot-check page or a site redesign)")
-    time.sleep(PAUSE_SECONDS)
-    return json.loads(m.group(1))["props"]["pageProps"], url
+            time.sleep(5)
+    title = ""
+    try:
+        title = page.title()
+    except Exception:
+        pass
+    raise Blocked(f"Snap page did not load for the browser (page title: '{title}'; {type(last).__name__})")
 
 
 def open_dates(props):
@@ -401,4 +423,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code_ = main()
+    finally:
+        Browser.stop()
+    sys.exit(code_)
