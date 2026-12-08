@@ -5,13 +5,15 @@ Snap tickets, and pushes an ntfy alert when a watched date opens, changes price
 or sells out. Read only: it never books anything.
 
 Watches are added through the web page (worker/worker.js), which stores them in
-watches.json in a private data repo. This script reads that file each run, so dates
-and alert channels stay private even though this repo is public.
+watches.json in this repo. The file holds first names, routes and dates only. Alert
+channels are derived from TOPIC_SECRET, so they stay private even in a public repo.
 
 State (what was seen last run) lives in state.json, carried between runs by the
 GitHub Actions cache.
 """
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -142,23 +144,22 @@ def load_json(path, default):
 
 
 def load_watches():
-    """Watches come from watches.json in the private data repo, written by the Worker.
+    """Watches come from watches.json in this repo, written by the Worker.
     WATCHES (a JSON list) is still accepted for local testing."""
     if os.environ.get("WATCHES"):
         return json.loads(os.environ["WATCHES"])
-    repo, token = os.environ["DATA_REPO"], os.environ["DATA_TOKEN"]
-    req = urllib.request.Request(
-        f"https://api.github.com/repos/{repo}/contents/watches.json",
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github.raw+json",
-                 "User-Agent": "snap-watch"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            return json.load(resp).get("watches", [])
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return []  # nobody has signed up yet
-        raise
+    return load_json("watches.json", {"watches": []}).get("watches", [])
+
+
+def topic_for(watch):
+    """Each person's ntfy channel, derived from their watch id and TOPIC_SECRET.
+    Never stored, so watches.json can be public. Must match topicFor() in worker.js."""
+    if watch.get("ntfy"):
+        return watch["ntfy"]
+    secret = os.environ.get("TOPIC_SECRET")
+    if not secret:
+        raise RuntimeError("TOPIC_SECRET is not set")
+    return "snap-" + hmac.new(secret.encode(), watch["id"].encode(), hashlib.sha256).hexdigest()[:16]
 
 
 def main():
@@ -198,7 +199,7 @@ def main():
                     was = state["seen"].get(sid)
                     if date not in calendars[(o, d, adults)]:
                         if was:
-                            notify(w.get("ntfy"), f"Gone: {route} {date}",
+                            notify(topic_for(w), f"Gone: {route} {date}",
                                    f"Snap tickets for {date} are no longer on sale.", tags="x")
                         continue
                     props, url = fetch_props(o, d, adults, date)
@@ -208,11 +209,11 @@ def main():
                     opened = [s for s in slots if s["window"] not in (was or {})]
                     repriced = [s for s in slots if was and s["window"] in was and was[s["window"]] != s["total"]]
                     if opened:
-                        notify(w.get("ntfy"), f"OPEN: {route} {date} ({adults} adult{'s' * (adults > 1)})",
+                        notify(topic_for(w), f"OPEN: {route} {date} ({adults} adult{'s' * (adults > 1)})",
                                "\n".join(describe(s) for s in opened) + "\nTap to book on Snap.",
                                url=url, priority="urgent", tags="rotating_light,train")
                     elif repriced:
-                        notify(w.get("ntfy"), f"Price change: {route} {date}",
+                        notify(topic_for(w), f"Price change: {route} {date}",
                                "\n".join(describe(s) for s in repriced), url=url)
     except Blocked as e:
         state["fails"] = state.get("fails", 0) + 1

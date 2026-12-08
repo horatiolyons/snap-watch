@@ -1,14 +1,19 @@
 // snap-watch front door: a Cloudflare Worker.
 //
 // - Serves the one-page app where people add, edit and delete Snap watches.
-// - Stores watches in watches.json in a PRIVATE GitHub repo (DATA_REPO).
-// - Every 15 minutes (Cron Trigger) starts the checker workflow in WATCHER_REPO.
+// - Stores watches in watches.json in the snap-watch repo (WATCHER_REPO).
+// - Every 15 minutes (Cron Trigger) starts the checker workflow in that repo.
 //
-// Settings (Cloudflare dashboard, Worker > Settings > Variables):
-//   GITHUB_TOKEN  (secret)  fine-grained token: DATA_REPO Contents read/write,
-//                           WATCHER_REPO Actions read/write. Nothing else.
-//   DATA_REPO     e.g. horatiolyons/snap-watch-data
+// The repo can be public. watches.json holds first names, routes and dates only.
+// Each person's ntfy alert channel is never stored: it is derived from their watch
+// id and TOPIC_SECRET, which only this Worker and the checker know.
+//
+// Settings (Cloudflare dashboard, Worker > Settings > Variables and Secrets):
+//   GITHUB_TOKEN  (secret)  fine-grained token for WATCHER_REPO only:
+//                           Contents read/write, Actions read/write.
+//   TOPIC_SECRET  (secret)  a long random phrase. Must match the GitHub secret.
 //   WATCHER_REPO  e.g. horatiolyons/snap-watch
+//   DATA_REPO     optional: store watches in a different repo instead.
 //   MAX_WATCHES   optional, default 50. Keeps the load on Eurostar small.
 
 const STATIONS = {
@@ -67,7 +72,6 @@ async function createWatch(request, env) {
     id,
     keyHash: await sha256(key),
     name: clean.name,
-    ntfy: `snap-${hex(6)}`,
     legs: clean.legs,
     created: new Date().toISOString(),
   };
@@ -75,15 +79,16 @@ async function createWatch(request, env) {
     const max = parseInt(env.MAX_WATCHES || "50", 10);
     if (data.watches.length >= max) throw new UserError("The watcher is full right now. Ask the owner to raise the limit.");
     data.watches.push(watch);
-  });
-  await push(watch.ntfy, "snap-watch is set up", `Hi ${watch.name}. You'll get an alert here as soon as Snap tickets open for your dates.`);
-  return json({ id, key, ntfy: watch.ntfy, watch: publicView(watch) }, 201);
+  }, "Add a watch");
+  const view = await publicView(env, watch);
+  await push(view.ntfy, "snap-watch is set up", `Hi ${watch.name}. You'll get an alert here as soon as Snap tickets open for your dates.`);
+  return json({ id, key, ntfy: view.ntfy, watch: view }, 201);
 }
 
 async function getWatch(env, id, key) {
   const { data } = await load(env);
   const w = await authorised(data, id, key);
-  return json({ watch: publicView(w) });
+  return json({ watch: await publicView(env, w) });
 }
 
 async function updateWatch(request, env, id, key) {
@@ -95,15 +100,15 @@ async function updateWatch(request, env, id, key) {
     w.legs = clean.legs;
     w.updated = new Date().toISOString();
     updated = w;
-  });
-  return json({ watch: publicView(updated) });
+  }, "Edit a watch");
+  return json({ watch: await publicView(env, updated) });
 }
 
 async function deleteWatch(env, id, key) {
   await mutate(env, async (data) => {
     await authorised(data, id, key);
     data.watches = data.watches.filter((w) => w.id !== id);
-  });
+  }, "Delete a watch");
   return json({ deleted: true });
 }
 
@@ -113,8 +118,20 @@ async function authorised(data, id, key) {
   return w;
 }
 
-function publicView(w) {
-  return { id: w.id, name: w.name, ntfy: w.ntfy, legs: w.legs };
+async function publicView(env, w) {
+  return { id: w.id, name: w.name, ntfy: await topicFor(env, w.id), legs: w.legs };
+}
+
+// Must match topic_for() in watch.py.
+async function topicFor(env, id) {
+  if (!env.TOPIC_SECRET) throw new Error("TOPIC_SECRET is not set");
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.TOPIC_SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(id)));
+  return "snap-" + [...sig.slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function dataRepo(env) {
+  return env.DATA_REPO || env.WATCHER_REPO;
 }
 
 // ---------- validation ----------
@@ -163,7 +180,7 @@ async function gh(env, path, init = {}) {
 }
 
 async function load(env) {
-  const r = await gh(env, `/repos/${env.DATA_REPO}/contents/${FILE}`);
+  const r = await gh(env, `/repos/${dataRepo(env)}/contents/${FILE}`);
   if (r.status === 404) return { data: { watches: [] }, sha: null };
   if (!r.ok) throw new Error(`GitHub read failed: ${r.status} ${await r.text()}`);
   const body = await r.json();
@@ -179,7 +196,7 @@ async function mutate(env, change, message = "Update watches") {
     const bytes = new TextEncoder().encode(JSON.stringify(data, null, 2) + "\n");
     let bin = "";
     bytes.forEach((b) => (bin += String.fromCharCode(b)));
-    const r = await gh(env, `/repos/${env.DATA_REPO}/contents/${FILE}`, {
+    const r = await gh(env, `/repos/${dataRepo(env)}/contents/${FILE}`, {
       method: "PUT",
       body: JSON.stringify({ message, content: btoa(bin), ...(sha ? { sha } : {}) }),
     });
@@ -287,7 +304,7 @@ const PAGE = `<!DOCTYPE html>
 
   <form id="form">
     <div class="field">
-      <label for="name">Your name</label>
+      <label for="name">First name</label>
       <input id="name" maxlength="40" autocomplete="given-name" required>
     </div>
     <div id="legs"></div>

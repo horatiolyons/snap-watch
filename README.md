@@ -13,7 +13,7 @@ Get a phone alert when Eurostar Snap tickets open for your dates.
 | Part | Where | File |
 |---|---|---|
 | Web page and API | Cloudflare Worker | `worker/worker.js` |
-| Watches | Private repo `snap-watch-data` | `watches.json` |
+| Watches | This repo (first names, routes, dates; no alert channels) | `watches.json` |
 | Checker | This repo, GitHub Actions | `watch.py`, `.github/workflows/watch.yml` |
 
 Setup is in [SETUP.md](SETUP.md).

@@ -35,8 +35,7 @@ jobs:
 
       - name: Check Snap
         env:
-          DATA_REPO: ${{ vars.DATA_REPO }}
-          DATA_TOKEN: ${{ secrets.DATA_TOKEN }}
+          TOPIC_SECRET: ${{ secrets.TOPIC_SECRET }}
           ADMIN_TOPIC: ${{ secrets.ADMIN_TOPIC }}
           TEST_ALERT: ${{ inputs.test_alert }}
         run: python3 watch.py
