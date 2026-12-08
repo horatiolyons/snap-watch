@@ -1,5 +1,7 @@
 # snap-watch
 
+> **Status, 8 Dec 2026:** Eurostar blocks automated checks from cloud servers, so the 15-minute cloud schedule is paused. Checks now run from your own Chrome through the [extension](extension/README.md). The web page is still where you add and edit watches.
+
 Get a phone alert when Eurostar Snap tickets open for your dates.
 
 - **One web page.** Add a watch with a route, dates and number of adults. You get your own alert channel and a private link to edit or delete the watch. No GitHub account needed.

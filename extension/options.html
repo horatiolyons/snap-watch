@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>snap-watch settings</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="options">
+  <h1>snap-watch</h1>
+  <p class="lede">This extension checks Eurostar Snap from your own Chrome and alerts your phone when something you watch opens. It never books anything.</p>
+
+  <label for="link">Your edit link</label>
+  <input id="link" placeholder="https://snap-watch…workers.dev/?id=…&amp;k=…">
+  <p class="note">The private link you got when you set up your watch. It tells the extension which journeys to check and where to send alerts. To change your journeys, edit them on that page. The extension picks up the change at its next check.</p>
+
+  <label for="interval">Check every</label>
+  <select id="interval">
+    <option value="5">5 minutes</option>
+    <option value="10" selected>10 minutes</option>
+    <option value="15">15 minutes</option>
+    <option value="30">30 minutes</option>
+  </select>
+  <p class="note">Checks run only while Chrome is open. Sometimes Snap shows a quick check page first; the extension then opens Snap in a minimised window for a few seconds and closes it again.</p>
+
+  <button id="save" class="primary">Save</button>
+  <div id="msg" class="status hidden"></div>
+  <script src="options.js"></script>
+</body>
+</html>

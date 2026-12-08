@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "snap-watch",
+  "version": "1.0.0",
+  "description": "Checks Eurostar Snap for your watched dates from your own Chrome, and alerts your phone when something opens.",
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "action": { "default_popup": "popup.html", "default_title": "snap-watch" },
+  "options_page": "options.html",
+  "background": { "service_worker": "background.js" },
+  "permissions": ["alarms", "storage", "notifications", "scripting", "tabs"],
+  "host_permissions": [
+    "https://snap.eurostar.com/*",
+    "https://*.workers.dev/*",
+    "https://ntfy.sh/*"
+  ]
+}
