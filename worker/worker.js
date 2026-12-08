@@ -26,7 +26,7 @@ const STATIONS = {
   cologne: "Cologne",
 };
 const MAX_LEGS = 4;
-const MAX_DATES_PER_LEG = 14;
+const MAX_DATES_PER_LEG = 21;
 const MAX_DAYS_AHEAD = 90;
 const FILE = "watches.json";
 
@@ -180,7 +180,9 @@ function validate(input) {
       if (dates.length > MAX_DATES_PER_LEG) throw new UserError(`Journey ${n}: up to ${MAX_DATES_PER_LEG} dates. For a wider spread, use a flexible trip.`);
       if (dates[0] < today) throw new UserError(`Journey ${n}: dates can't be in the past.`);
       if (dates[dates.length - 1] > last) throw new UserError(`Journey ${n}: dates must be within ${MAX_DAYS_AHEAD} days.`);
-      return { type: "dates", from, to, adults, dates, slot: slot(leg.slot), maxPrice, urgent };
+      const priceAlerts = ["both", "drops", "off"].includes(leg.priceAlerts) ? leg.priceAlerts : "both";
+      const both = leg.both === true || leg.both === "true";
+      return { type: "dates", from, to, adults, dates, both, slot: slot(leg.slot), maxPrice, priceAlerts, urgent };
     }),
   };
 }
@@ -377,7 +379,9 @@ function addLeg(leg) {
       '<div><label>Latest date</label>' + dateInput("last", last) + '</div></div>' +
       '<div class="row field"><div><label>Time of day</label><select class="slot">' + opts(SLOT_OPTS, leg.slot || "any") + '</select></div>' +
       '<div><label>Max total price (£)</label><input type="number" min="1" inputmode="numeric" class="maxPrice" placeholder="Any" value="' + (leg.maxPrice || "") + '"></div></div>' +
-      '<p class="note">Every date in the range is watched separately. Snap times: London trains split at 13:00, others at 14:00.</p>' +
+      '<div class="field"><label>Price alerts</label><select class="priceAlerts">' + opts([["both", "Rises and drops"], ["drops", "Drops only"], ["off", "Off"]], leg.priceAlerts || "both") + '</select></div>' +
+      '<label class="check field"><input type="checkbox" class="both"' + (leg.both ? " checked" : "") + '> Watch the way back too (<span class="back-route2"></span>, same dates and filters)</label>' +
+      '<p class="note">Every date in the range is watched separately, so you can buy each direction on its own. Snap times: London trains split at 13:00, others at 14:00.</p>' +
     '</div>' +
 
     '<div class="k-trip">' +
@@ -400,7 +404,9 @@ function addLeg(leg) {
     el.querySelector(".k-trip").classList.toggle("hidden", k !== "trip");
   };
   const setBack = () => {
-    el.querySelector(".back-route").textContent = STATIONS[el.querySelector(".to").value] + " to " + STATIONS[el.querySelector(".from").value];
+    const back = STATIONS[el.querySelector(".to").value] + " to " + STATIONS[el.querySelector(".from").value];
+    el.querySelector(".back-route").textContent = back;
+    el.querySelector(".back-route2").textContent = back;
   };
   el.querySelectorAll(".seg button").forEach((b) => (b.onclick = () => setKind(b.dataset.k)));
   el.querySelector(".from").onchange = setBack;
@@ -429,8 +435,8 @@ function readForm() {
       }
       const a = q("first"), b = q("last") || a;
       const dates = [];
-      if (a) for (let d = new Date(a + "T12:00:00Z"); d <= new Date(b + "T12:00:00Z") && dates.length < 15; d = new Date(d.getTime() + 864e5)) dates.push(d.toISOString().slice(0, 10));
-      return { ...base, type: "dates", dates, slot: q("slot"), maxPrice: q("maxPrice") };
+      if (a) for (let d = new Date(a + "T12:00:00Z"); d <= new Date(b + "T12:00:00Z") && dates.length < 22; d = new Date(d.getTime() + 864e5)) dates.push(d.toISOString().slice(0, 10));
+      return { ...base, type: "dates", dates, slot: q("slot"), maxPrice: q("maxPrice"), priceAlerts: q("priceAlerts"), both: el.querySelector(".both").checked };
     }),
   };
 }

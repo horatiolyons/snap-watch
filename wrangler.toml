@@ -1,0 +1,16 @@
+# Cloudflare Worker settings. Cloudflare reads this file when it redeploys the
+# Worker automatically after a change to this repo (Workers Builds).
+# Secrets (GITHUB_TOKEN, TOPIC_SECRET) live only in the Cloudflare dashboard and
+# are never put here. A redeploy keeps them.
+
+name = "snap-watch"
+main = "worker/worker.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+keep_vars = true
+
+[vars]
+WATCHER_REPO = "horatiolyons/snap-watch"
+
+[triggers]
+crons = ["*/15 * * * *"]

@@ -164,14 +164,18 @@ def topic_for(watch):
 
 # ---------- per-run Eurostar reads, shared by every watch ----------
 
-MAX_DETAIL_LOADS = 25  # cap on per-date page loads per run, to stay gentle
+MAX_DETAIL_LOADS = 40  # cap on per-date page loads per run, to stay gentle
+DETAIL_MAX_AGE = 60 * 60  # reuse a date's details for up to an hour if its calendar price is unchanged
 
 
 class Reader:
-    """Loads each route calendar and each date page at most once per run."""
+    """Loads each route calendar once per run. Loads a date page only when that
+    date's calendar price has changed or its saved details are over an hour old."""
 
-    def __init__(self):
+    def __init__(self, cache=None):
         self.calendars, self.details, self.detail_loads = {}, {}, 0
+        self.cache = cache if cache is not None else {}  # carried between runs in state.json
+        self.now = time.time()
 
     def calendar(self, o, d, adults, tomorrow):
         key = (o, d, adults)
@@ -183,13 +187,27 @@ class Reader:
     def slots(self, o, d, adults, date):
         """Slots for one date, or None if the per-run page cap is reached."""
         key = (o, d, adults, date)
-        if key not in self.details:
-            if self.detail_loads >= MAX_DETAIL_LOADS:
-                return None
-            self.detail_loads += 1
-            props, url = fetch_props(o, d, adults, date)
-            self.details[key] = (slots_for(props), url)
-        return self.details[key][0]
+        if key in self.details:
+            return self.details[key]
+        cal_price = self.calendars.get((o, d, adults), {}).get(date)
+        ck = f"{o}|{d}|{adults}|{date}"
+        hit = self.cache.get(ck)
+        if hit and hit["price"] == cal_price and self.now - hit["at"] < DETAIL_MAX_AGE:
+            self.details[key] = hit["slots"]
+            return hit["slots"]
+        if self.detail_loads >= MAX_DETAIL_LOADS:
+            return hit["slots"] if hit else None
+        self.detail_loads += 1
+        props, _ = fetch_props(o, d, adults, date)
+        slots = slots_for(props)
+        self.details[key] = slots
+        self.cache[ck] = {"price": cal_price, "at": self.now, "slots": slots}
+        return slots
+
+    def keep_cache(self):
+        """Drop saved details for dates that are no longer on sale."""
+        live = {f"{o}|{d}|{a}|{date}" for (o, d, a), cal in self.calendars.items() for date in cal}
+        return {k: v for k, v in self.cache.items() if k in live}
 
     def url(self, o, d, adults, date):
         return f"{SITE}?adult={adults}&origin={o}&destination={d}&outbound={date}"
@@ -226,10 +244,17 @@ def prio(leg, loud=True):
 
 
 def check_dates_leg(w, leg, n, reader, prev, new, today, tomorrow):
-    o, d, adults = code(leg["from"]), code(leg["to"]), int(leg.get("adults", 1))
-    route = f"{leg['from'].title()} to {leg['to'].title()}"
+    check_one_direction(w, leg, n, leg["from"], leg["to"], reader, prev, new, today, tomorrow)
+    if leg.get("both"):
+        check_one_direction(w, leg, f"{n}r", leg["to"], leg["from"], reader, prev, new, today, tomorrow)
+
+
+def check_one_direction(w, leg, n, frm, to, reader, prev, new, today, tomorrow):
+    o, d, adults = code(frm), code(to), int(leg.get("adults", 1))
+    route = f"{frm.title()} to {to.title()}"
     cal = reader.calendar(o, d, adults, tomorrow)
     want, cap = leg.get("slot", "any"), leg.get("maxPrice")
+    price_mode = leg.get("priceAlerts", "both")  # both | drops | off
     for date in leg["dates"]:
         if date < today:
             continue
@@ -247,21 +272,28 @@ def check_dates_leg(w, leg, n, reader, prev, new, today, tomorrow):
                        "Nothing matching your filters is on sale for this date any more.",
                        priority=prio(leg, False), tags="x")
             continue
-        now = {s["window"]: s["total"] for s in good}
-        new[sid] = {k: min(v, was.get(k, v)) if isinstance(v, (int, float)) else v for k, v in now.items()}
+        new[sid] = {s["window"]: s["total"] for s in good}
         url = reader.url(o, d, adults, date)
         opened = [s for s in good if s["window"] not in was]
-        cheaper = [s for s in good if s["window"] in was and isinstance(s["total"], (int, float))
-                   and isinstance(was[s["window"]], (int, float)) and s["total"] < was[s["window"]] - 0.5]
+        num = lambda x: isinstance(x, (int, float))
+        moved = [s for s in good if s["window"] in was and num(s["total"]) and num(was[s["window"]])
+                 and abs(s["total"] - was[s["window"]]) > 0.5]
+        if price_mode == "drops":
+            moved = [s for s in moved if s["total"] < was[s["window"]]]
+        elif price_mode == "off":
+            moved = []
         party = f"{adults} adult{'s' * (adults > 1)}"
         if opened:
             notify(topic_for(w), f"OPEN: {route} {date} ({party})",
                    "\n".join(describe(s) for s in opened) + "\nTap to book on Snap.",
                    url=url, priority=prio(leg), tags="rotating_light,train")
-        elif cheaper:
-            notify(topic_for(w), f"Cheaper: {route} {date}",
-                   "\n".join(describe(s) + f" (was {money(was[s['window']])})" for s in cheaper),
-                   url=url, priority=prio(leg, False))
+        elif moved:
+            down = all(s["total"] < was[s["window"]] for s in moved)
+            up = all(s["total"] > was[s["window"]] for s in moved)
+            verb = "Cheaper" if down else "Pricier" if up else "Price change"
+            notify(topic_for(w), f"{verb}: {route} {date}",
+                   "\n".join(describe(s) + f" (was {money(was[s['window']])})" for s in moved),
+                   url=url, priority=prio(leg, False), tags="chart_with_downwards_trend" if down else "chart_with_upwards_trend")
 
 
 def check_trip_leg(w, leg, n, reader, prev, new, today, tomorrow):
@@ -339,7 +371,7 @@ def main():
         print("Test alert sent to the admin topic.")
         return 0
 
-    reader, new = Reader(), {}
+    reader, new = Reader(state.get("details", {})), {}
     try:
         for w in watches:
             for n, leg in enumerate(w["legs"]):
@@ -361,7 +393,7 @@ def main():
     if state.get("fails", 0) >= FAIL_ALERT_AFTER:
         notify(admin, "snap-watch is working again", "Eurostar pages are loading normally.")
     with open(STATE_FILE, "w") as f:
-        json.dump({"seen": new, "fails": 0}, f)
+        json.dump({"seen": new, "fails": 0, "details": reader.keep_cache()}, f)
     for (o, d, a), cal in reader.calendars.items():
         print(f"{o}->{d} x{a}: {len(cal)} open date(s)")
     print(f"Date pages loaded: {reader.detail_loads}")

@@ -64,7 +64,7 @@ Send friends the page address. Each person gets their own alert channel and a pr
 
 - **OPEN**: a watched date has Snap tickets. Tap to book. Batches can sell out in minutes.
 - **TRIP OPEN**: a flexible trip has a matching outbound and return. It lists up to three, cheapest first. Book both legs.
-- **Cheaper**: still open, and the price has dropped.
+- **Cheaper** / **Pricier**: still open, and the price has moved. Each journey can be set to report rises and drops, drops only, or neither.
 - **Gone** / **Trip gone**: sold out, withdrawn, or now over your price limit.
 - **snap-watch is being blocked** (only to `ADMIN_TOPIC`): Eurostar stopped serving the page four checks in a row. The watcher deliberately doesn't try to get round this.
 
@@ -72,9 +72,19 @@ Send friends the page address. Each person gets their own alert channel and a pr
 
 It still works. GitHub Actions then counts against your plan's monthly allowance, at about 2,900 runs a month. To keep the cost down, switch the workflow to GitHub's cheapest runner, `ubuntu-slim`.
 
-## Updating the Worker
+## Automatic Worker updates (one-off)
 
-When `worker/worker.js` changes, open the Worker in Cloudflare, click **Edit code**, paste the new file over the old one, and click **Deploy**. Changes to the checker (`watch.py`) need nothing: the next run picks them up.
+Cloudflare can redeploy the Worker by itself whenever the code in this repo changes. Set it up once:
+
+1. In Cloudflare, open the `snap-watch` Worker, then **Settings**, then **Build**, then **Connect**.
+2. Choose **GitHub**. Let the Cloudflare app see the `snap-watch` repo when GitHub asks. Only that repo is needed.
+3. Pick the repo `horatiolyons/snap-watch` and the branch `main`.
+4. Leave the build command empty, the deploy command as `npx wrangler deploy`, and the path as `/`.
+5. Save. Cloudflare runs a first deploy straight away. It should go green within a minute or two.
+
+From then on, every change to `worker/worker.js` or `wrangler.toml` goes live on its own. The settings come from [`wrangler.toml`](wrangler.toml), which holds the repo name and the 15-minute schedule. Your two secrets stay in Cloudflare and aren't touched.
+
+Changes to the checker (`watch.py`) never needed a deploy. The next run picks them up.
 
 ## Pausing it
 
