@@ -14,3 +14,7 @@ WATCHER_REPO = "horatiolyons/snap-watch"
 
 [triggers]
 crons = ["*/15 * * * *"]
+
+# Keep Worker logs so failed dispatches and errors can be diagnosed.
+[observability]
+enabled = true
