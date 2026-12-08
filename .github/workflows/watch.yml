@@ -2,9 +2,9 @@ name: Snap watch
 
 # The real 15-minute trigger is the Cloudflare Worker calling "workflow_dispatch" (see SETUP.md).
 # GitHub's own schedule below is only a fallback: on free accounts it often runs hours late.
+# Schedule paused 8 Dec 2026: Eurostar blocks automated browsers with a "Client Challenge"
+# page. To resume, add back under "on:":  schedule: [{cron: "7,22,37,52 * * * *"}]
 on:
-  schedule:
-    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
     inputs:
       test_alert:
